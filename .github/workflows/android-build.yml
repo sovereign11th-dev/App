@@ -1,0 +1,132 @@
+
+name: Royal Print Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'RoyalPrint-P0 (2).zip'
+      - '.github/workflows/android-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Royal Print APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 35
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract Android project
+        shell: bash
+        run: |
+          set -e
+          mkdir -p extracted build-logs
+          unzip -q "RoyalPrint-P0 (2).zip" -d extracted
+
+          PROJECT_FILE=$(find extracted -type f \
+            \( -name settings.gradle.kts -o -name settings.gradle \) \
+            -print -quit)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "Android Gradle project not found in ZIP"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT_DIR"
+
+      - name: Generate Gradle Wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          gradle wrapper --gradle-version 8.9
+          chmod +x gradlew
+          ./gradlew --version
+
+      - name: Resolve dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          ./gradlew --no-daemon :app:dependencies \
+            --configuration debugRuntimeClasspath \
+            2>&1 | tee "$GITHUB_WORKSPACE/build-logs/dependencies.log"
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          ./gradlew --no-daemon assembleDebug --stacktrace \
+            2>&1 | tee "$GITHUB_WORKSPACE/build-logs/build.log"
+
+      - name: Verify APK and SHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+            -name '*.apk' -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "APK not found"
+            exit 1
+          fi
+
+          mkdir -p apk-output
+          cp "$APK" apk-output/app-debug.apk
+
+          cd apk-output
+          sha256sum app-debug.apk > SHA256SUMS.txt
+
+          SIZE=$(stat -c %s app-debug.apk)
+          SHA=$(cut -d' ' -f1 SHA256SUMS.txt)
+
+          {
+            echo "## Royal Print P0 Build Successful"
+            echo "- APK size: $SIZE bytes"
+            echo "- SHA-256: $SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Royal-Print-P0-APK
+          path: apk-output/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Royal-Print-Build-Logs
+          path: build-logs/
+          if-no-files-found: warn
+          retention-days: 14
